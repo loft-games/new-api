@@ -560,6 +560,10 @@ func setupTaskBillingDatabase(t *testing.T) *gorm.DB {
 		&model.Token{},
 		&model.SubscriptionPlan{},
 		&model.UserSubscription{},
+		&model.SubscriptionPlanQuotaRule{},
+		&model.UserSubscriptionQuotaRule{},
+		&model.SubscriptionQuotaPeriod{},
+		&model.SubscriptionQuotaAllocation{},
 		&model.SubscriptionPreConsumeRecord{},
 	)
 	oldDB, oldLogDB := model.DB, model.LOG_DB
@@ -731,11 +735,6 @@ export function parseTaskResult(){return {status:"SUCCESS"};}
 		{"subscription retry succeeds and settles idempotently", 1, 200, "subscription_only", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.billingPref == "subscription_only" && tc.status != 200 && common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-				// model.RefundSubscriptionPreConsume opens a nested DB.Transaction,
-				// which deadlocks on a single-connection SQLite :memory: pool.
-				t.Skip("subscription refund requires multi-connection DB (verified on MySQL and PostgreSQL)")
-			}
 			initial := int(20 * common.QuotaPerUnit)
 			charge := common.QuotaRound(0.01 * common.QuotaPerUnit)
 			user := model.User{Username: fmt.Sprintf("retry_user_%d", i), AffCode: fmt.Sprintf("retry_%d", i), Quota: initial}
@@ -772,9 +771,10 @@ export function parseTaskResult(){return {status:"SUCCESS"};}
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if sub != nil {
-					var heldSub model.UserSubscription
-					assert.NoError(t, db.First(&heldSub, sub.Id).Error)
-					assert.Equal(t, int64(charge), heldSub.AmountUsed)
+					held := []model.UserSubscription{*sub}
+					if assert.NoError(t, model.LoadUserSubscriptionQuotaRules(db, held)) {
+						assert.Equal(t, int64(charge), held[0].AmountUsed)
+					}
 				} else {
 					var held model.User
 					assert.NoError(t, db.First(&held, user.Id).Error)
@@ -862,8 +862,8 @@ export function parseTaskResult(){return {status:"SUCCESS"};}
 					return false
 				}
 				if sub != nil {
-					var s model.UserSubscription
-					if db.First(&s, sub.Id).Error != nil {
+					usage, err := model.GetSubscriptionRequestQuotaUsage(info.RequestId)
+					if err != nil || len(usage) != 1 {
 						return false
 					}
 					if tc.status != 200 {
@@ -872,7 +872,7 @@ export function parseTaskResult(){return {status:"SUCCESS"};}
 							return false
 						}
 					}
-					return s.AmountUsed == int64(charge) && u.Quota == initial && u.UsedQuota == charge && tok.RemainQuota == initial-charge && tok.UsedQuota == charge
+					return usage[0].AmountUsed == int64(charge) && u.Quota == initial && u.UsedQuota == charge && tok.RemainQuota == initial-charge && tok.UsedQuota == charge
 				}
 				return u.Quota == initial-charge && u.UsedQuota == charge && tok.RemainQuota == initial-charge && tok.UsedQuota == charge
 			}, 3*time.Second, 10*time.Millisecond)
