@@ -7818,6 +7818,9 @@
     "Zhipu V4": "Zhipu V4",
     "Zoom": "Zoom",
     "Plugin routes": "Plugin routes",
-    "{{on}} of {{total}} on": "{{on}} of {{total}} on"
+    "{{on}} of {{total}} on": "{{on}} of {{total}} on",
+    "Disallow subscription deductions": "Disallow subscription deductions",
+    "Groups with subscription deductions disabled use wallet billing. Subscription-only requests return insufficient quota.": "Groups with subscription deductions disabled use wallet billing. Subscription-only requests return insufficient quota.",
+    "Expected a JSON object mapping group names to booleans": "Expected a JSON object mapping group names to booleans"
   }
 }
