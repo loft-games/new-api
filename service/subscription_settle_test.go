@@ -48,13 +48,18 @@ func seedSubscriptionPlanAndInstance(t *testing.T, userID int, total int64, used
 		UserId:              userID,
 		PlanId:              plan.Id,
 		AmountTotal:         total,
-		AmountUsed:          used,
+		AmountUsed:          0,
 		StartTime:           now,
 		EndTime:             now + int64(endOffset.Seconds()),
 		Status:              "active",
 		AllowWalletOverflow: allowWalletOverflow,
 	}
 	require.NoError(t, model.DB.Create(sub).Error)
+	if used > 0 {
+		reservation, err := model.PreConsumeUserSubscription(fmt.Sprintf("subscription-test-%d", sub.Id), userID, "test", 0, used)
+		require.NoError(t, err)
+		require.Equal(t, sub.Id, reservation.UserSubscriptionId)
+	}
 	return sub
 }
 
@@ -73,7 +78,9 @@ func TestSettleUserSubscriptionDelta(t *testing.T) {
 	seedUser(t, userID, 0)
 
 	t.Run("finite plan caps overrun and floors refund", func(t *testing.T) {
-		sub := seedSubscriptionPlanAndInstance(t, userID, 100, 0, false, time.Hour)
+		sub := seedSubscriptionPlanAndInstance(t, userID, 100, 1, false, time.Hour)
+		requestID := fmt.Sprintf("subscription-test-%d", sub.Id)
+		require.NoError(t, model.AdjustSubscriptionRequestQuota(requestID, sub.Id, -1, false))
 
 		steps := []struct {
 			name        string
@@ -89,7 +96,7 @@ func TestSettleUserSubscriptionDelta(t *testing.T) {
 		}
 
 		for _, tc := range steps {
-			applied, err := model.SettleUserSubscriptionDelta(sub.Id, tc.delta)
+			applied, err := model.SettleUserSubscriptionDelta(requestID, sub.Id, tc.delta)
 			require.NoError(t, err, tc.name)
 			assert.Equal(t, tc.wantApplied, applied, tc.name)
 			assert.Equal(t, tc.wantUsed, getSubscriptionUsed(t, sub.Id), tc.name)
@@ -98,13 +105,14 @@ func TestSettleUserSubscriptionDelta(t *testing.T) {
 
 	t.Run("unlimited plan saturates at MaxInt64 without overflow", func(t *testing.T) {
 		sub := seedSubscriptionPlanAndInstance(t, userID, 0, math.MaxInt64-10, false, time.Hour)
+		requestID := fmt.Sprintf("subscription-test-%d", sub.Id)
 
-		applied, err := model.SettleUserSubscriptionDelta(sub.Id, 100)
+		applied, err := model.SettleUserSubscriptionDelta(requestID, sub.Id, 100)
 		require.NoError(t, err)
 		assert.Equal(t, int64(10), applied)
 		assert.Equal(t, int64(math.MaxInt64), getSubscriptionUsed(t, sub.Id))
 
-		applied, err = model.SettleUserSubscriptionDelta(sub.Id, 1)
+		applied, err = model.SettleUserSubscriptionDelta(requestID, sub.Id, 1)
 		require.NoError(t, err)
 		assert.Zero(t, applied)
 		assert.Equal(t, int64(math.MaxInt64), getSubscriptionUsed(t, sub.Id))
@@ -112,7 +120,7 @@ func TestSettleUserSubscriptionDelta(t *testing.T) {
 
 	t.Run("invalid subscription id returns error", func(t *testing.T) {
 		for _, id := range []int{0, -1} {
-			applied, err := model.SettleUserSubscriptionDelta(id, 10)
+			applied, err := model.SettleUserSubscriptionDelta("invalid", id, 10)
 			require.Error(t, err)
 			assert.Zero(t, applied)
 		}
@@ -216,6 +224,7 @@ func TestPostConsumeQuotaRejectsSubscriptionOverrun(t *testing.T) {
 	sub := seedSubscriptionPlanAndInstance(t, userID, 100, 90, false, time.Hour)
 
 	info := &relaycommon.RelayInfo{
+		RequestId:      fmt.Sprintf("subscription-test-%d", sub.Id),
 		UserId:         userID,
 		TokenId:        tokenID,
 		TokenKey:       "sk-sub-strict-post",
@@ -226,7 +235,7 @@ func TestPostConsumeQuotaRejectsSubscriptionOverrun(t *testing.T) {
 	// PostConsumeQuota backs Realtime PreWssConsumeQuota and must stay strict.
 	err := PostConsumeQuota(info, 25, 0, false)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "subscription used exceeds total")
+	assert.Contains(t, err.Error(), "subscription quota insufficient")
 	assert.Equal(t, int64(90), getSubscriptionUsed(t, sub.Id))
 	assert.Zero(t, info.SubscriptionPostDelta)
 	assert.Equal(t, tokenRemain, getTokenRemainQuota(t, tokenID))

@@ -118,7 +118,7 @@ func (s *SubscriptionFunding) Settle(delta int) error {
 		s.settledDelta = 0
 		return nil
 	}
-	applied, err := model.SettleUserSubscriptionDelta(s.subscriptionId, int64(delta))
+	applied, err := model.SettleUserSubscriptionDelta(s.requestId, s.subscriptionId, int64(delta))
 	if err != nil {
 		return err
 	}
